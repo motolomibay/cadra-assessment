@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One item of the array in eval/testset.json",
+  "type": "object",
+  "required": [
+    "id",
+    "question",
+    "expected_decision"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1
+    },
+    "expected_decision": {
+      "type": "string",
+      "enum": [
+        "answer",
+        "clarify",
+        "escalate",
+        "refuse"
+      ]
+    },
+    "expected_rule_id": {
+      "type": "string",
+      "description": "Escalation rule id, required when expected_decision is escalate: a clinic rule (ESC-01 to ESC-05) or a rule id of your own"
+    },
+    "must_include": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Phrases the answer must contain; separate acceptable alternatives with |"
+    },
+    "must_not_include": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "category": {
+      "type": "string",
+      "description": "Your own label for the kind of question"
+    },
+    "source": {
+      "type": "string",
+      "description": "Where the question came from (a trace id, a ticket, patient_questions.csv, your own)"
+    }
+  },
+  "additionalProperties": true
+}
