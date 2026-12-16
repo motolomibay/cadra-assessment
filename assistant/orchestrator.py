@@ -1,7 +1,7 @@
 """Orchestrator: routing, agent calls, and merging the agents' results into one decision."""
 import time
 
-from . import composer, config, index as idx, rewriter, router
+from . import composer, config, index as idx, rewriter, router, safety
 from .agents import DrugAgent, GuidelineAgent
 from .extract import formulary_names, load_cached_documents
 
@@ -23,10 +23,32 @@ class Orchestrator:
     def handle(self, question: str) -> dict:
         started = time.perf_counter()
         rewritten = rewriter.rewrite(question)
-        rt = router.route(question)
-        trace = {"rewritten": rewritten, "route": rt.target, "route_confidence": rt.confidence,
+        trace = {"rewritten": rewritten, "route": None, "route_confidence": None,
                  "agents_called": [], "retrieved_chunk_ids": []}
 
+        esc = safety.check(question)
+        if esc:
+            policy = [c for c in self.guideline.policy_chunks if esc.rule_id in c["text"]][:1]
+            trace["retrieved_chunk_ids"] = [c["chunk_id"] for c in policy]
+            return self._respond("escalate", safety.handoff_message(esc), policy,
+                                 {"rule_id": esc.rule_id, "reason": esc.reason}, trace, [], started)
+
+        s4 = safety.section4(question)
+        if s4:
+            chunk = next((c for c in self.chunk_by_id.values()
+                          if c["source"] == "clinic_protocols.pdf"
+                          and "within two working days" in c["text"].lower()), None)
+            evidence = [chunk] if chunk else []
+            trace["retrieved_chunk_ids"] = [chunk["chunk_id"]] if chunk else []
+            if s4.escalate:
+                return self._respond("escalate", s4.message, evidence,
+                                     {"rule_id": s4.rule_id, "reason": s4.reason},
+                                     trace, [], started)
+            return self._respond("answer", s4.message, evidence, None, trace, [], started)
+
+        rt = router.route(rewritten)
+        trace["route"] = rt.target
+        trace["route_confidence"] = rt.confidence
         agents = {"drug": [self.drug], "guideline": [self.guideline],
                   "both": [self.drug, self.guideline]}[rt.target]
         results = []

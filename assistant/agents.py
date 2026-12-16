@@ -6,7 +6,7 @@ GuidelineAgent  clinic protocols: monitoring, anticoagulation care, procedures, 
 import re
 from dataclasses import dataclass, field
 
-from . import composer, config, safety
+from . import composer, config
 
 KIDNEY_WORDS = r"kidney (function|number|score|result|reading|level|disease)|renal|creatinine|crcl|egfr|weak kidneys|kidneys (are|aren't|are not)|dialysis"
 DOSE_WORDS = r"dose|dosing|how much|mg|strength|protocol (give|say|list)"
@@ -91,12 +91,6 @@ class GuidelineAgent:
     def answer(self, question: str, rewritten: str) -> AgentResult:
         chunks = self.retrieve(question, rewritten)
         ids = [c["chunk_id"] for c in chunks]
-
-        esc = safety.check(question)
-        if esc:
-            policy = [c for c in self.policy_chunks if esc.rule_id in c["text"]][:1]
-            return AgentResult(self.name, "escalate", safety.handoff_message(esc), policy, ids, esc)
-
         comp = composer.compose(question, chunks)
         cited = [c for c in chunks if c["chunk_id"] in comp.cited_chunk_ids]
         return AgentResult(self.name, comp.status, comp.answer, cited, ids, None,

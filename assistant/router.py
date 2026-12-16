@@ -24,6 +24,15 @@ GUIDE_TERMS = {"test", "tests", "fasting", "review", "appointment", "procedure",
                "cut", "press", "filling", "polish", "flu", "holidays", "open"}
 
 
+def _stem(token: str) -> str:
+    return token[:-1] if len(token) > 3 and token.endswith("s") else token
+
+
+DRUG_STEMS = {_stem(t) for t in DRUG_TERMS}
+GUIDE_STEMS = {_stem(t) for t in GUIDE_TERMS}
+DRUG_NAME_STEMS = {_stem(t) for t in DRUG_NAMES}
+
+
 @dataclass
 class Route:
     target: str          # "drug" | "guideline" | "both"
@@ -33,12 +42,13 @@ class Route:
 
 
 def route(rewritten_question: str) -> Route:
-    toks = set(re.findall(r"[a-z]+", rewritten_question.lower()))
-    d = sum(1 for t in toks if t in DRUG_TERMS)
-    g = sum(1 for t in toks if t in GUIDE_TERMS)
+    raw = set(re.findall(r"[a-z]+", rewritten_question.lower()))
+    toks = {_stem(t) for t in raw}
+    d = sum(1 for t in toks if t in DRUG_STEMS)
+    g = sum(1 for t in toks if t in GUIDE_STEMS)
     if d == 0 and g == 0:
         return Route("both", 0.0, 0, 0)
-    named = bool(toks & DRUG_NAMES)
+    named = bool(toks & DRUG_NAME_STEMS)
     if d and g and (named or min(d, g) / max(d, g) >= 0.5):
         return Route("both", round(max(d, g) / (d + g), 2), d, g)
     target = "drug" if d > g else "guideline"

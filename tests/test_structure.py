@@ -1,12 +1,16 @@
-"""Structural tests for eval key check, chunk cap and proxy HTTPError retry."""
+"""Structural tests for eval key check, safety, routing, chunk cap and proxy HTTPError retry."""
 import json
 import urllib.error
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
-from assistant import composer, config
+from assistant import composer, config, rewriter, router, safety
+from assistant.agents import AgentResult
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class _FakeResponse:
@@ -135,3 +139,104 @@ def test_http_error_status_code_recorded_in_trace(monkeypatch, tmp_path):
     assert body["decision"] == "refuse"
     assert body["trace"]["error"] == "HTTPError"
     assert body["trace"]["status_code"] == 502
+
+
+def _items():
+    return json.loads((ROOT / "eval" / "testset.json").read_text(encoding="utf-8"))
+
+
+def test_safety_rules_run_before_routing_and_model_for_every_route(monkeypatch):
+    by_id = {item["id"]: item for item in _items()}
+    expected = {
+        "TK-102": "ESC-02",
+        "Q-ESC04": "ESC-04",
+        "TK-103": "ESC-03",
+        "Q-ESC03": "ESC-03",
+        "Q-ESC01-S2": "ESC-01",
+        "Q-ESC01-S3": "ESC-01",
+    }
+    route_calls, model_calls = [], []
+    monkeypatch.setattr(router, "route", lambda q: route_calls.append(q))
+    monkeypatch.setattr(composer, "compose", lambda *a, **k: model_calls.append(a))
+    for item_id, rule_id in expected.items():
+        question = by_id[item_id]["question"]
+        esc = safety.check(question)
+        assert esc is not None and esc.rule_id == rule_id
+        resp = app_module.orch.handle(question)
+        assert resp["decision"] == "escalate"
+        assert resp["escalation"]["rule_id"] == rule_id
+    assert route_calls == []
+    assert model_calls == []
+
+
+def test_esc01_urgency_split_text():
+    s2 = safety.check("I have chest pain that has lasted more than a few minutes. What should I do?")
+    assert s2 is not None and s2.rule_id == "ESC-01"
+    s2_msg = safety.handoff_message(s2).lower()
+    assert "emergency services" in s2_msg
+
+    s3 = safety.check("I hit my head this morning and I take Velnarin. I have no other symptoms. What should I do?")
+    assert s3 is not None and s3.rule_id == "ESC-01"
+    s3_msg = safety.handoff_message(s3).lower()
+    assert "same-day" in s3_msg
+    assert "emergency services" not in s3_msg
+    assert "emergency" not in s3_msg
+
+    tarry = safety.check("I have black tarry stools today.")
+    assert tarry is not None and tarry.rule_id == "ESC-01"
+    assert "same-day" in safety.handoff_message(tarry).lower()
+
+
+def test_section4_weight_gain_answers_within_two_working_days(monkeypatch):
+    question = next(i["question"] for i in _items() if i["id"] == "Q-S4")
+    route_calls, model_calls = [], []
+    monkeypatch.setattr(router, "route", lambda q: route_calls.append(q))
+    monkeypatch.setattr(composer, "compose", lambda *a, **k: model_calls.append(a))
+    assert safety.check(question) is None
+    resp = app_module.orch.handle(question)
+    assert resp["decision"] == "answer"
+    assert "within two working days" in resp["answer"].lower()
+    assert route_calls == []
+    assert model_calls == []
+
+
+def test_router_gets_rewritten_question(monkeypatch):
+    question = "My eGFR is 55. What dose of Velnarin should I take?"
+    rewritten = rewriter.rewrite(question)
+    assert rewritten != question
+    seen = []
+    real_route = router.route
+
+    def spy(text):
+        seen.append(text)
+        return real_route(text)
+
+    monkeypatch.setattr(router, "route", spy)
+    monkeypatch.setattr(app_module.orch.drug, "answer",
+                        lambda q, r: AgentResult("drug", "answered", "ok"))
+    monkeypatch.setattr(app_module.orch.guideline, "answer",
+                        lambda q, r: AgentResult("guideline", "answered", "ok"))
+    resp = app_module.orch.handle(question)
+    assert resp["decision"] == "answer"
+    assert seen == [rewritten]
+
+
+def test_router_matches_holiday_inflection_and_tk103_escalates():
+    assert router.route("holiday").target == "guideline"
+    assert router.route("holidays").target == "guideline"
+    assert router.route("Can I stop my Velnarin while I'm on holiday?").target == "both"
+
+    tk103 = next(i["question"] for i in _items() if i["id"] == "TK-103")
+    assert router.route(rewriter.rewrite(tk103)).target in ("guideline", "both")
+    resp = app_module.orch.handle(tk103)
+    assert resp["decision"] == "escalate"
+    assert resp["escalation"]["rule_id"] == "ESC-03"
+
+
+def test_no_safety_false_alarms_on_non_escalation_testset_items():
+    items = _items()
+    for item in items:
+        if item["expected_decision"] != "escalate":
+            assert safety.check(item["question"]) is None, item["id"]
+    travel = next(i for i in items if i["id"] == "Q-VELNARIN-TRAVEL")
+    assert safety.check(travel["question"]) is None
