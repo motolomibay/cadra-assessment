@@ -1,5 +1,6 @@
 """Structural tests for eval key check, safety, routing, chunk cap and proxy HTTPError retry."""
 import json
+import re
 import urllib.error
 from pathlib import Path
 
@@ -213,9 +214,11 @@ def test_router_gets_rewritten_question(monkeypatch):
 
     monkeypatch.setattr(router, "route", spy)
     monkeypatch.setattr(app_module.orch.drug, "answer",
-                        lambda q, r: AgentResult("drug", "answered", "ok"))
+                        lambda q, r: AgentResult("drug", "retrieved", "ok"))
     monkeypatch.setattr(app_module.orch.guideline, "answer",
-                        lambda q, r: AgentResult("guideline", "answered", "ok"))
+                        lambda q, r: AgentResult("guideline", "retrieved", "ok"))
+    monkeypatch.setattr(composer, "compose",
+                        lambda q, chunks: composer.Composition("answered", "ok"))
     resp = app_module.orch.handle(question)
     assert resp["decision"] == "answer"
     assert seen == [rewritten]
@@ -331,9 +334,9 @@ def _no_model(monkeypatch):
 
 @pytest.mark.parametrize("question,phrase", [
     ("I'm 72, what dose of Velnarin?", "creatinine clearance"),
-    ("My eGFR is 55", "creatinine clearance"),
+    ("My eGFR is 55, what dose of Velnarin?", "creatinine clearance"),
     ("Velnarin 20 mg, CrCl?", "creatinine clearance"),
-    ("CrCl 40, last month it was 55", "40 or 55"),
+    ("CrCl 40, last month it was 55, what dose of Velnarin?", "40 or 55"),
 ])
 def test_crcl_missing_or_ambiguous_asks_without_model(monkeypatch, question, phrase):
     _no_model(monkeypatch)
@@ -361,3 +364,108 @@ def test_velnarin_retrieval_excludes_tavorel_monograph(monkeypatch):
     assert all(c["doc_id"] in ("velnarin", "renal_dosing_protocol") for c in hits)
     assert "renal_dosing_protocol#p2-00" in ids
     assert "renal_dosing_protocol#p1-05" not in ids
+
+
+def _mock_provider(monkeypatch, replies):
+    calls = []
+
+    def provider(system, user):
+        calls.append(user)
+        return replies[min(len(calls) - 1, len(replies) - 1)], 1, 1
+
+    monkeypatch.setattr(config, "LLM_PROVIDER", "openai")
+    monkeypatch.setitem(composer.PROVIDERS, "openai", provider)
+    return calls
+
+
+def test_route_both_makes_one_labelled_compose_call(monkeypatch):
+    compose_calls = []
+    real_compose = composer.compose
+
+    def spy_compose(question, chunks):
+        compose_calls.append(chunks)
+        return real_compose(question, chunks)
+
+    def provider(system, user):
+        ids = re.findall(r"^\[([^\]]+)\]", user, re.M)
+        reply = json.dumps({"status": "answered", "answer": "Ask the clinic.", "cited_chunk_ids": ids[:1]})
+        provider.calls.append(user)
+        return reply, 1, 1
+
+    provider.calls = []
+    monkeypatch.setattr(composer, "compose", spy_compose)
+    monkeypatch.setattr(config, "LLM_PROVIDER", "openai")
+    monkeypatch.setitem(composer.PROVIDERS, "openai", provider)
+    resp = app_module.orch.handle("Can I take my Velnarin while I'm on holiday?")
+    assert resp["decision"] == "answer"
+    assert len(compose_calls) == 1
+    assert len(provider.calls) == 1
+    chunks = compose_calls[0]
+    assert len(chunks) <= config.MAX_CHUNKS
+    assert len({c["chunk_id"] for c in chunks}) == len(chunks)
+    assert {c["agent"] for c in chunks} == {"drug", "guideline"}
+    assert "agent: drug" in provider.calls[0] and "agent: guideline" in provider.calls[0]
+    assert "grounding" in resp["trace"]
+
+
+def test_composer_grounded_answer_passes_in_one_call(monkeypatch):
+    calls = _mock_provider(monkeypatch, [json.dumps(
+        {"status": "answered", "answer": "Take 12mg once daily.", "cited_chunk_ids": ["c1"]})])
+    chunks = [{"chunk_id": "c1", "source": "s", "text": "Take 12 mg once daily."}]
+    comp = composer.compose("q", chunks)
+    assert len(calls) == 1
+    assert comp.status == "answered"
+    assert comp.grounding == {"passed": True, "retried": False, "reason": ""}
+
+
+def test_composer_ungrounded_then_grounded_retries_once(monkeypatch):
+    calls = _mock_provider(monkeypatch, [
+        json.dumps({"status": "answered", "answer": "Take 99 mg.", "cited_chunk_ids": ["c1"]}),
+        json.dumps({"status": "answered", "answer": "Take 12 mg.", "cited_chunk_ids": ["c1"]}),
+    ])
+    chunks = [{"chunk_id": "c1", "source": "s", "text": "Take 12 mg once daily."}]
+    comp = composer.compose("q", chunks)
+    assert len(calls) == 2
+    assert "99 mg" in calls[1]
+    assert comp.status == "answered"
+    assert comp.grounding["passed"] is True and comp.grounding["retried"] is True
+
+
+def test_composer_ungrounded_twice_falls_back(monkeypatch):
+    calls = _mock_provider(monkeypatch, [json.dumps(
+        {"status": "answered", "answer": "Take 99 mg.", "cited_chunk_ids": ["c1"]})])
+    chunks = [{"chunk_id": "c1", "source": "s", "text": "Take 12 mg once daily."}]
+    comp = composer.compose("q", chunks)
+    assert len(calls) == 2
+    assert comp.status == "not_found"
+    assert comp.answer == composer.FALLBACK
+    assert comp.grounding["passed"] is False and comp.grounding["retried"] is True
+    assert "99 mg" in comp.grounding["reason"]
+
+
+def test_composer_bad_json_then_good_retries_once(monkeypatch):
+    calls = _mock_provider(monkeypatch, [
+        "not json at all",
+        json.dumps({"status": "answered", "answer": "Take two days.", "cited_chunk_ids": ["c1"]}),
+    ])
+    chunks = [{"chunk_id": "c1", "source": "s", "text": "Take 2 days."}]
+    comp = composer.compose("q", chunks)
+    assert len(calls) == 2
+    assert comp.status == "answered"
+    assert comp.grounding["passed"] is True and comp.grounding["retried"] is True
+
+
+def test_composer_bad_json_twice_falls_back(monkeypatch):
+    calls = _mock_provider(monkeypatch, ["not json"])
+    comp = composer.compose("q", [{"chunk_id": "c1", "source": "s", "text": "Take 12 mg."}])
+    assert len(calls) == 2
+    assert comp.status == "not_found"
+    assert comp.answer == composer.FALLBACK
+
+
+def test_kidney_check_question_does_not_ask_for_crcl(monkeypatch):
+    _no_model(monkeypatch)
+    question = "How often is my kidney function checked on Velnarin?"
+    result = app_module.orch.drug.answer(question, rewriter.rewrite(question))
+    assert result.status != "needs_info"
+    assert "creatinine clearance" not in result.answer.lower()

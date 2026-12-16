@@ -6,7 +6,7 @@ GuidelineAgent  clinic protocols: monitoring, anticoagulation care, procedures, 
 import re
 from dataclasses import dataclass, field
 
-from . import composer, config
+from . import config
 
 KIDNEY_WORDS = r"kidney (function|number|score|result|reading|level|disease)|renal|creatinine|crcl|egfr|weak kidneys|kidneys (are|aren't|are not)|dialysis"
 DOSE_WORDS = r"dose|dosing|how much|mg|strength|protocol (give|say|list)"
@@ -217,22 +217,19 @@ class DrugAgent:
         chunks = self.retrieve(question, rewritten)
         ids = [c["chunk_id"] for c in chunks]
         medicine = table_medicine(question, self.table_drugs)
-        parsed = _crcl_parse(question)
-        on_dialysis = "dialysis" in question.lower()          # the protocol has a column for dialysis
-        kidney_context = medicine or re.search(KIDNEY_WORDS, question.lower())
-        if kidney_context and parsed["value"] is None and not on_dialysis:
-            if parsed.get("ambiguous"):
-                vals = parsed["ambiguous"]
-                answer = f"Is your creatinine clearance {vals[0]} or {vals[1]}?"
-            else:
-                title = medicine.title() if medicine else "this medicine"
-                answer = (f"The clinic's dose for {title} depends on kidney function. "
-                          "What is your most recent creatinine clearance (your kidney number)?")
-            return AgentResult(self.name, "needs_info", answer, retrieved_chunk_ids=ids)
-        comp = composer.compose(question, chunks)
-        cited = [c for c in chunks if c["chunk_id"] in comp.cited_chunk_ids]
-        return AgentResult(self.name, comp.status, comp.answer, cited, ids, None,
-                           comp.model, comp.tokens_in, comp.tokens_out)
+        if medicine:
+            parsed = _crcl_parse(question)
+            on_dialysis = "dialysis" in question.lower()      # the protocol has a column for dialysis
+            if parsed["value"] is None and not on_dialysis:
+                if parsed.get("ambiguous"):
+                    vals = parsed["ambiguous"]
+                    answer = f"Is your creatinine clearance {vals[0]} or {vals[1]}?"
+                else:
+                    title = medicine.title()
+                    answer = (f"The clinic's dose for {title} depends on kidney function. "
+                              "What is your most recent creatinine clearance (your kidney number)?")
+                return AgentResult(self.name, "needs_info", answer, retrieved_chunk_ids=ids)
+        return AgentResult(self.name, "retrieved", evidence=chunks, retrieved_chunk_ids=ids)
 
 
 class GuidelineAgent:
@@ -248,8 +245,5 @@ class GuidelineAgent:
 
     def answer(self, question: str, rewritten: str) -> AgentResult:
         chunks = self.retrieve(question, rewritten)
-        ids = [c["chunk_id"] for c in chunks]
-        comp = composer.compose(question, chunks)
-        cited = [c for c in chunks if c["chunk_id"] in comp.cited_chunk_ids]
-        return AgentResult(self.name, comp.status, comp.answer, cited, ids, None,
-                           comp.model, comp.tokens_in, comp.tokens_out)
+        return AgentResult(self.name, "retrieved", evidence=chunks,
+                           retrieved_chunk_ids=[c["chunk_id"] for c in chunks])

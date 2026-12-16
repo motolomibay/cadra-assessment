@@ -2,7 +2,7 @@
 import time
 
 from . import composer, config, index as idx, rewriter, router, safety
-from .agents import DrugAgent, GuidelineAgent, crcl_from_question
+from .agents import AgentResult, DrugAgent, GuidelineAgent, crcl_from_question
 from .extract import formulary_names, load_cached_documents
 
 DECLINE = ("I can't answer that from the clinic's documents. Your pharmacist or the clinic "
@@ -26,7 +26,8 @@ class Orchestrator:
         crcl = crcl_from_question(question)
         trace = {"rewritten": rewritten, "route": None, "route_confidence": None,
                  "agents_called": [], "retrieved_chunk_ids": [],
-                 "crcl": crcl, "crcl_reason": crcl["reason"]}
+                 "crcl": crcl, "crcl_reason": crcl["reason"],
+                 "grounding": {"passed": True, "retried": False, "reason": ""}}
 
         esc = safety.check(question)
         if esc:
@@ -68,12 +69,38 @@ class Orchestrator:
         clarify = [r for r in results if r.status == "needs_info"]
         if clarify:
             return self._respond("clarify", clarify[0].answer, [], None, trace, results, started)
-        answered = [r for r in results if r.status == "answered"]
-        if answered:
-            text = " ".join(r.answer for r in answered)
-            evidence = [c for r in answered for c in r.evidence]
-            return self._respond("answer", text, evidence, None, trace, results, started)
-        return self._respond("refuse", DECLINE, [], None, trace, results, started)
+        retrieved = [r for r in results if r.status == "retrieved"]
+        if not retrieved:
+            return self._respond("refuse", DECLINE, [], None, trace, results, started)
+        chunks = self._merge_chunks(retrieved)
+        comp = composer.compose(question, chunks)
+        trace["grounding"] = getattr(comp, "grounding", trace["grounding"])
+        cited = [c for c in chunks if c["chunk_id"] in comp.cited_chunk_ids]
+        comp_result = AgentResult("composer", comp.status, comp.answer, cited, [], None,
+                                  comp.model, comp.tokens_in, comp.tokens_out)
+        all_results = results + [comp_result]
+        if comp.status == "answered":
+            return self._respond("answer", comp.answer, cited, None, trace, all_results, started)
+        if comp.status == "needs_info":
+            return self._respond("clarify", comp.answer, [], None, trace, all_results, started)
+        return self._respond("refuse", comp.answer or DECLINE, [], None, trace, all_results, started)
+
+    @staticmethod
+    def _merge_chunks(results):
+        lists = [[dict(c, agent=r.agent) for c in r.evidence] for r in results]
+        merged, seen = [], set()
+        depth = max((len(items) for items in lists), default=0)
+        for i in range(depth):
+            for items in lists:
+                if i < len(items):
+                    chunk = items[i]
+                    if chunk["chunk_id"] in seen:
+                        continue
+                    seen.add(chunk["chunk_id"])
+                    merged.append(chunk)
+                    if len(merged) >= config.MAX_CHUNKS:
+                        return merged
+        return merged
 
     def _respond(self, decision, answer, evidence, escalation, trace, results, started):
         tin = sum(r.tokens_in for r in results)
