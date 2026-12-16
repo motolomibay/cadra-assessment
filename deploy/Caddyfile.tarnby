@@ -1,0 +1,6 @@
+# Tarnby patient assistant (deploy/tarnby.service on 127.0.0.1:8010).
+# Append this site block to /etc/caddy/Caddyfile; leave existing blocks unchanged.
+tarnby.169-58-1-250.sslip.io {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8010
+}

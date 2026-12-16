@@ -1,0 +1,13 @@
+[Unit]
+Description=Tarnby patient assistant
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/tarnby
+EnvironmentFile=/opt/tarnby/.env
+ExecStart=/opt/tarnby/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 8010
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
