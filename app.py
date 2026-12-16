@@ -4,8 +4,10 @@ import json
 import os
 import time
 import urllib.error
+from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from assistant import config
@@ -17,6 +19,11 @@ orch = Orchestrator()
 
 class AskRequest(BaseModel):
     question: str
+
+
+@app.get("/")
+def index():
+    return FileResponse(Path(__file__).resolve().parent / "web" / "index.html")
 
 
 @app.get("/health")

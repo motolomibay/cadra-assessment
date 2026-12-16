@@ -39,6 +39,18 @@ def _http_error(code):
     return urllib.error.HTTPError("http://example.invalid", code, "err", None, None)
 
 
+def test_demo_page_served_without_model_call(monkeypatch):
+    called = []
+    monkeypatch.setattr(app_module.orch, "handle", lambda q: called.append(q))
+
+    client = TestClient(app_module.app)
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    assert "not medical advice" in resp.text.lower()
+    assert called == []
+
+
 def test_ask_requires_valid_eval_key_and_health_is_open(monkeypatch):
     monkeypatch.setattr(app_module.config, "EVAL_KEY", "test-secret")
     called = []

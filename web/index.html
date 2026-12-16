@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tarnby patient assistant demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 1.5rem; background: #f5f7fa; color: #1c2430; }
+  main { max-width: 46rem; margin: 0 auto; background: #fff; padding: 1.5rem; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  h1 { margin-top: 0; font-size: 1.4rem; }
+  .note { color: #5b6573; font-size: .9rem; margin-bottom: 1.25rem; }
+  label { display: block; margin: .75rem 0 .3rem; font-weight: 600; }
+  input, textarea { box-sizing: border-box; width: 100%; padding: .55rem; border: 1px solid #b8c0cc; border-radius: 4px; font: inherit; }
+  button { margin-top: .9rem; padding: .55rem 1.1rem; border: 0; border-radius: 4px; background: #1f5f8b; color: #fff; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #key-error { color: #a12020; min-height: 1.2em; }
+  #result { margin-top: 1.25rem; border-top: 1px solid #dde3ea; padding-top: 1rem; }
+  #answer { white-space: pre-wrap; line-height: 1.45; }
+  .badge { display: inline-block; padding: .1rem .5rem; border-radius: 999px; background: #e7edf3; font-size: .9rem; }
+  .badge.escalate { background: #fde8d7; }
+  .badge.refuse { background: #f7dede; }
+  .badge.answer { background: #dff1e2; }
+  #sources { padding-left: 1.2rem; color: #3b4654; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tarnby patient assistant</h1>
+  <p class="note">Demo, not medical advice.</p>
+
+  <label for="key">Eval key</label>
+  <input id="key" type="password" autocomplete="off" spellcheck="false">
+
+  <label for="question">Question</label>
+  <textarea id="question" rows="3" placeholder="Ask about a clinic medicine or protocol"></textarea>
+
+  <button id="send" type="button">Ask</button>
+  <p id="key-error" role="alert"></p>
+
+  <section id="result" hidden>
+    <h2>Answer</h2>
+    <div id="answer"></div>
+    <p>Decision: <span id="decision" class="badge"></span></p>
+    <p id="escalation-row" hidden>Escalation rule: <span id="escalation"></span></p>
+    <h3>Evidence sources</h3>
+    <ul id="sources"></ul>
+  </section>
+</main>
+
+<script>
+(function () {
+  var evalKey = "";
+  var keyInput = document.getElementById("key");
+  var questionInput = document.getElementById("question");
+  var sendButton = document.getElementById("send");
+  var keyError = document.getElementById("key-error");
+  var result = document.getElementById("result");
+  var answerEl = document.getElementById("answer");
+  var decisionEl = document.getElementById("decision");
+  var escalationRow = document.getElementById("escalation-row");
+  var escalationEl = document.getElementById("escalation");
+  var sourcesEl = document.getElementById("sources");
+
+  keyInput.addEventListener("input", function () {
+    evalKey = keyInput.value;
+  });
+
+  function clear(node) {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function setText(node, text) {
+    node.textContent = text == null ? "" : String(text);
+  }
+
+  function render(data) {
+    setText(answerEl, data.answer || "");
+    setText(decisionEl, data.decision || "unknown");
+    decisionEl.className = "badge " + (data.decision || "");
+    var ruleId = data.escalation && data.escalation.rule_id;
+    if (ruleId) {
+      setText(escalationEl, ruleId);
+      escalationRow.hidden = false;
+    } else {
+      setText(escalationEl, "");
+      escalationRow.hidden = true;
+    }
+    clear(sourcesEl);
+    var evidence = Array.isArray(data.evidence) ? data.evidence : [];
+    if (evidence.length === 0) {
+      var empty = document.createElement("li");
+      empty.textContent = "No evidence sources.";
+      sourcesEl.appendChild(empty);
+    } else {
+      evidence.forEach(function (item) {
+        var li = document.createElement("li");
+        li.textContent = (item.source || "document") + " - " + (item.chunk_id || "");
+        sourcesEl.appendChild(li);
+      });
+    }
+    result.hidden = false;
+  }
+
+  function ask() {
+    evalKey = keyInput.value;
+    setText(keyError, "");
+    var question = questionInput.value.trim();
+    if (!question) {
+      setText(keyError, "Please enter a question.");
+      return;
+    }
+    sendButton.disabled = true;
+    fetch("/ask", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Cadra-Eval-Key": evalKey
+      },
+      body: JSON.stringify({ question: question })
+    }).then(function (resp) {
+      if (resp.status === 401 || resp.status === 403) {
+        result.hidden = true;
+        setText(keyError, "The eval key is wrong.");
+        return null;
+      }
+      if (!resp.ok) {
+        result.hidden = true;
+        setText(keyError, "Request failed with status " + resp.status + ".");
+        return null;
+      }
+      return resp.json();
+    }).then(function (data) {
+      if (data) {
+        render(data);
+      }
+    }).catch(function () {
+      result.hidden = true;
+      setText(keyError, "Request failed.");
+    }).then(function () {
+      sendButton.disabled = false;
+    });
+  }
+
+  sendButton.addEventListener("click", ask);
+  questionInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      ask();
+    }
+  });
+})();
+</script>
+</body>
+</html>
