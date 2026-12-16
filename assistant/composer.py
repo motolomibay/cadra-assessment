@@ -9,6 +9,8 @@ compose() returns a Composition with status:
 """
 import json
 import re
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -65,8 +67,16 @@ def _openai_compatible(system: str, user: str):
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     req = urllib.request.Request(config.LLM_BASE_URL.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Authorization": f"Bearer {config.LLM_API_KEY}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=config.LLM_TIMEOUT_S) as r:
-        data = json.loads(r.read())
+    try:
+        with urllib.request.urlopen(req, timeout=config.LLM_TIMEOUT_S) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 429 or 500 <= e.code < 600:
+            time.sleep(2)
+            with urllib.request.urlopen(req, timeout=config.LLM_TIMEOUT_S) as r:
+                data = json.loads(r.read())
+        else:
+            raise
     usage = data.get("usage") or {}
     return data["choices"][0]["message"]["content"], usage.get("prompt_tokens", 0) or 0, usage.get("completion_tokens", 0) or 0
 
@@ -87,6 +97,7 @@ def _parse(text: str) -> dict:
 
 
 def compose(question: str, chunks: list) -> Composition:
+    chunks = list(chunks)[:config.MAX_CHUNKS]
     user = f"Clinic document excerpts:\n\n{_format_context(chunks)}\n\nPatient question: {question}"
     text, tokens_in, tokens_out = PROVIDERS[config.LLM_PROVIDER](SYSTEM_PROMPT, user)
     data = _parse(text)

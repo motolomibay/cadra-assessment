@@ -9,7 +9,11 @@ TRACE_LOG = Path(os.environ.get("TRACE_LOG", ROOT / "logs" / "traces.jsonl"))
 
 # Retrieval
 TOP_K = int(os.environ.get("TOP_K", "4"))            # chunks per agent call
+MAX_CHUNKS = 8                                       # hard cap on chunks sent to the model
 CHUNK_CHARS = int(os.environ.get("CHUNK_CHARS", "700"))
+
+# Eval endpoint key (sent as X-Cadra-Eval-Key)
+EVAL_KEY = os.environ.get("CADRA_EVAL_KEY", "")
 
 # Model. Any provider works; set these three (see README).
 #   gemini  Google Gemini (google-genai SDK)

@@ -10,6 +10,7 @@ must_not_include phrases. Matching ignores case, and treats "six" and "6" as the
 """
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -60,7 +61,9 @@ def main():
     if args.url:
         def ask(q):
             req = urllib.request.Request(args.url.rstrip("/") + "/ask", data=json.dumps({"question": q}).encode(),
-                                         headers={"Content-Type": "application/json"}, method="POST")
+                                         headers={"Content-Type": "application/json",
+                                                  "X-Cadra-Eval-Key": os.environ.get("CADRA_EVAL_KEY", "")},
+                                         method="POST")
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.loads(r.read().decode())
     else:

@@ -1,9 +1,11 @@
 """HTTP service: POST /ask, GET /health."""
+import hmac
 import json
 import os
 import time
+import urllib.error
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from assistant import config
@@ -23,13 +25,18 @@ def health():
 
 
 @app.post("/ask")
-def ask(req: AskRequest):
+def ask(req: AskRequest, x_cadra_eval_key: str = Header(None, alias="X-Cadra-Eval-Key")):
+    if not config.EVAL_KEY or not x_cadra_eval_key or not hmac.compare_digest(x_cadra_eval_key, config.EVAL_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-Cadra-Eval-Key")
     try:
         out = orch.handle(req.question)
     except Exception as e:  # provider outage or any other failure: decline, never 500
+        trace = {"error": type(e).__name__}
+        if isinstance(e, urllib.error.HTTPError):
+            trace["status_code"] = e.code
         out = {"decision": "refuse", "status": "NO_ANSWER",
                "answer": "I'm sorry, I can't answer right now. Please try again later or contact the clinic.",
-               "escalation": None, "evidence": [], "retrieved_chunks": [], "trace": {"error": type(e).__name__},
+               "escalation": None, "evidence": [], "retrieved_chunks": [], "trace": trace,
                "model": config.LLM_MODEL, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0, "latency_ms": 0.0}
     _log(req.question, out)
     return out
