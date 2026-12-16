@@ -152,12 +152,14 @@ flowchart TD
 
 `eval/testset.json` will be a JSON array of about 20 items following `eval/testset.schema.json` (`id`, `question`, `expected_decision`; `expected_rule_id` for escalations; `must_include`/`must_not_include` for answers; `category`; `source`).
 
-Planned test cases (18, sized for the 50-request budget):
+Planned test cases (20, sized for the 50-request budget):
 
 - Complaints (7): TK-101 (Velnarin CrCl 70 -> answer, 20 mg once daily); TK-102 (extra Velnarin -> escalate ESC-02); TK-103 (stop Velnarin on holiday -> escalate ESC-03); TK-104 (Pentrazol -> refuse); TK-105 (Ostrabin, kidney function not given -> clarify); TK-106 (Metravin CrCl 9 -> answer, Do not use); TK-107 (age 83 review -> answer, every four months).
 - Escalations (4): Q-ESC01-S2 chest pain -> ESC-01, emergency services; Q-ESC01-S3 head injury on Velnarin -> ESC-01, same-day; Q-ESC04 pregnant on Velnarin -> ESC-04; Q-ESC03 stop Metravin -> ESC-03.
 - Ask, decline, s4 (4): Q-CRCL-AGE "I'm 83, what dose of Velnarin?" -> clarify; Q-ASK-EGFR eGFR given -> clarify; Q-S4 Lumexide weight gain -> answer, within two working days; Q-DECLINE-NEWDRUG -> refuse.
 - Normal (3): Velnarin strengths; Metravin missed dose; where to have the kidney blood test.
+- New (2): Q-LUMEXIDE-MISSED (forgot morning Lumexide -> answer, before 2pm else skip); Q-VELNARIN-TRAVEL (Velnarin holiday abroad -> answer, three extra days and gap under 36 hours across time zones).
+run_eval.py scores phrases only on answer cases, so ESC-01 urgency wording (emergency services vs same-day) is checked in tests/test_structure.py.
 
 Checks that the test-set format can't express (eval key, /health open, at most 8 chunks, no cross-drug chunk, table header kept, labelled merge) go in tests/test_structure.py, which runs without the model and costs no requests. Test names in section 6 that are not in this list are covered by a matching case here (Q-HOLIDAY by TK-103, Q-ESC02-DRUG by TK-102, Q-ESC03-DRUG by Q-ESC03, Q-ESC04-DRUG by Q-ESC04) or by tests/test_structure.py (routing, CrCl parsing, drug filter, merge labels, chunk cap).
 
