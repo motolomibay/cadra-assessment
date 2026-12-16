@@ -2,7 +2,7 @@
 import time
 
 from . import composer, config, index as idx, rewriter, router, safety
-from .agents import DrugAgent, GuidelineAgent
+from .agents import DrugAgent, GuidelineAgent, crcl_from_question
 from .extract import formulary_names, load_cached_documents
 
 DECLINE = ("I can't answer that from the clinic's documents. Your pharmacist or the clinic "
@@ -23,8 +23,10 @@ class Orchestrator:
     def handle(self, question: str) -> dict:
         started = time.perf_counter()
         rewritten = rewriter.rewrite(question)
+        crcl = crcl_from_question(question)
         trace = {"rewritten": rewritten, "route": None, "route_confidence": None,
-                 "agents_called": [], "retrieved_chunk_ids": []}
+                 "agents_called": [], "retrieved_chunk_ids": [],
+                 "crcl": crcl, "crcl_reason": crcl["reason"]}
 
         esc = safety.check(question)
         if esc:

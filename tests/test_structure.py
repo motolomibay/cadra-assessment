@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
-from assistant import composer, config, index as idx, rewriter, router, safety
+from assistant import agents, composer, config, index as idx, rewriter, router, safety
 from assistant.agents import AgentResult
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -289,3 +289,75 @@ def test_chunks_do_not_end_mid_sentence():
     for c in idx.load_chunks():
         lines = [l for l in c["text"].splitlines() if l.strip()]
         assert lines[-1].endswith((".", "!", "?", "|", ";", ":")), c["chunk_id"]
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("I'm 72 and my creatinine clearance is 40", 40),
+    ("40 is my CrCl", 40),
+    ("CrCl 45 ml/min", 45),
+    ("Kidney function 30-40", "30-49"),
+])
+def test_crcl_parsing_high_confidence_values(question, expected):
+    parsed = agents.crcl_from_question(question)
+    assert set(parsed) == {"value", "confidence", "reason"}
+    assert parsed["value"] == expected
+    assert parsed["confidence"] == "HIGH"
+    assert parsed["reason"]
+
+
+@pytest.mark.parametrize("question", [
+    "I'm 72, what dose of Velnarin?",
+    "My eGFR is 55",
+    "Velnarin 20 mg, CrCl?",
+])
+def test_crcl_parsing_drops_age_egfr_and_dose(question):
+    parsed = agents.crcl_from_question(question)
+    assert parsed["value"] is None
+    assert parsed["confidence"] is None
+    assert parsed["reason"]
+
+
+def test_crcl_parsing_marks_two_values_ambiguous():
+    parsed = agents.crcl_from_question("CrCl 40, last month it was 55")
+    assert parsed["value"] is None
+    assert "40" in parsed["reason"] and "55" in parsed["reason"]
+
+
+def _no_model(monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("model should not be called")
+    monkeypatch.setattr(composer, "compose", fail)
+
+
+@pytest.mark.parametrize("question,phrase", [
+    ("I'm 72, what dose of Velnarin?", "creatinine clearance"),
+    ("My eGFR is 55", "creatinine clearance"),
+    ("Velnarin 20 mg, CrCl?", "creatinine clearance"),
+    ("CrCl 40, last month it was 55", "40 or 55"),
+])
+def test_crcl_missing_or_ambiguous_asks_without_model(monkeypatch, question, phrase):
+    _no_model(monkeypatch)
+    result = app_module.orch.drug.answer(question, rewriter.rewrite(question))
+    assert result.status == "needs_info"
+    assert phrase in result.answer
+
+
+def test_crcl_reason_is_recorded_in_trace(monkeypatch):
+    _no_model(monkeypatch)
+    resp = app_module.orch.handle("I'm 72, what dose of Velnarin?")
+    assert resp["decision"] == "clarify"
+    assert resp["trace"]["crcl"]["value"] is None
+    assert resp["trace"]["crcl_reason"]
+    assert "age" in resp["trace"]["crcl_reason"].lower()
+
+
+def test_velnarin_retrieval_excludes_tavorel_monograph(monkeypatch):
+    _no_model(monkeypatch)
+    question = next(i["question"] for i in _items() if i["id"] == "TK-101")
+    hits = app_module.orch.drug.retrieve(question, rewriter.rewrite(question))
+    ids = {c["chunk_id"] for c in hits}
+    assert any(c["doc_id"] == "velnarin" for c in hits)
+    assert "tavorel#p7-01" not in ids
+    assert all(c["doc_id"] in ("velnarin", "renal_dosing_protocol") for c in hits)
+    assert "renal_dosing_protocol#p2-00" in ids
+    assert "renal_dosing_protocol#p1-05" not in ids
