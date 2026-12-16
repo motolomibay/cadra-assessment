@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as app_module
-from assistant import composer, config, rewriter, router, safety
+from assistant import composer, config, index as idx, rewriter, router, safety
 from assistant.agents import AgentResult
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -240,3 +240,52 @@ def test_no_safety_false_alarms_on_non_escalation_testset_items():
             assert safety.check(item["question"]) is None, item["id"]
     travel = next(i for i in items if i["id"] == "Q-VELNARIN-TRAVEL")
     assert safety.check(travel["question"]) is None
+
+
+DOSE_HEADER = "| Medicine | CrCl 50 or above | CrCl 30 to 49 | CrCl 15 to 29 | CrCl below 15 or on dialysis |"
+
+
+def _retrieved(agent, item_id):
+    question = next(i["question"] for i in _items() if i["id"] == item_id)
+    return agent.retrieve(question, rewriter.rewrite(question))
+
+
+def test_every_dose_table_row_shares_a_chunk_with_the_header():
+    chunks = idx.load_chunks()
+    row_chunks = [c for c in chunks if any(
+        l.startswith("| ") and l != DOSE_HEADER and l.count("|") == 6
+        for l in c["text"].splitlines())]
+    assert len(row_chunks) >= 2
+    assert any("| Velnarin | 20 mg once daily |" in c["text"] for c in row_chunks)
+    for c in row_chunks:
+        assert DOSE_HEADER in c["text"], c["chunk_id"]
+
+
+def test_tk101_retrieval_has_velnarin_row_with_header():
+    chunks = _retrieved(app_module.orch.drug, "TK-101")
+    assert any(
+        DOSE_HEADER in c["text"]
+        and "| Velnarin | 20 mg once daily | 12 mg once daily | 8 mg once daily | Do not use |" in c["text"]
+        for c in chunks
+    )
+
+
+def test_tk106_retrieval_has_metravin_row_with_header():
+    chunks = _retrieved(app_module.orch.drug, "TK-106")
+    assert any(
+        DOSE_HEADER in c["text"]
+        and "| Metravin | 1000 mg twice daily | 500 mg twice daily | 500 mg once daily | Do not use |" in c["text"]
+        for c in chunks
+    )
+
+
+def test_tk107_retrieval_keeps_full_review_sentence():
+    chunks = _retrieved(app_module.orch.guideline, "TK-107")
+    assert any("From the age of 75 it is held every four months instead." in c["text"]
+               for c in chunks)
+
+
+def test_chunks_do_not_end_mid_sentence():
+    for c in idx.load_chunks():
+        lines = [l for l in c["text"].splitlines() if l.strip()]
+        assert lines[-1].endswith((".", "!", "?", "|", ";", ":")), c["chunk_id"]
